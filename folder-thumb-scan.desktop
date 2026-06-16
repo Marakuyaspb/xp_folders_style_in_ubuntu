@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=XP Folder Thumbnails - Initial Scan
+Comment=Apply XP-style folder icons to all folders with images
+Exec=python3 /home/abukina/th_tool/folder_thumb.py --all-folders --recursive /home/abukina
+Hidden=false
+NoDisplay=true
+X-GNOME-Autostart-enabled=true
+Priority=10

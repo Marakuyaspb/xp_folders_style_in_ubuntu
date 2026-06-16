@@ -1,0 +1,13 @@
+[Unit]
+Description=Watch folders for image changes and update XP-style folder icons
+PartOf=graphical-session.target
+After=graphical-session.target
+
+[Service]
+Type=simple
+ExecStart=/home/abukina/th_tool/watch_folders.sh /home/abukina/Pictures /home/abukina/Downloads /home/abukina/Desktop /home/abukina/Videos
+Restart=on-failure
+Environment=PYTHONDONTWRITEBYTECODE=1
+
+[Install]
+WantedBy=graphical-session.target
