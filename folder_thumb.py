@@ -77,7 +77,7 @@ def draw_yellow_square_folder() -> Image.Image:
         (26, 32), (26, 12), (90, 12), (116, 32),
         (230, 32), (230, 236), (26, 236)
     ]
-    draw.polygon(tab_pts, fill=(200, 150, 30), outline=FOLDER_BORDER)
+    draw.polygon(tab_pts, fill=FOLDER_TAB_COLOR, outline=FOLDER_BORDER)
 
     for i in range(5):
         alpha = 40 - i * 7
