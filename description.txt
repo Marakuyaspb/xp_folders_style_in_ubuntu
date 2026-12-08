@@ -1,0 +1,7 @@
+This is util for stylezing Ubuntu directories icons like windows XP style. Now it don't work well: some directories icons are like empty paper: this is empty directories and some directories with pictures (may be they are too small?).
+I want fix it. Script will use image formats for thumbnails: png, jpg, jpeg, gif, svg, webp.
+
+Analize examples for fix design:
+Folders with pictures will looks like example_many_images.png (create 4 thumbnails with the newest image files)
+If there are low than 4 images in the folder set 1, 2 or 3 thumbs in the grid. The example_single_image.png - example of icon of folder with single image.
+Folders without pictures will looks like folder.png

@@ -25,7 +25,7 @@ while read -r path event; do
     ext="${path##*.}"
     ext="${ext,,}"
     case "$ext" in
-        jpg|jpeg|png|gif|bmp|webp|tiff|heic|avif|mp4|mkv|avi|mov|webm)
+        jpg|jpeg|png|gif|svg|webp|mp4|mkv|avi|mov|webm)
             folder="$(dirname "$path")"
             echo "[$(date +%H:%M:%S)] Change in $folder ($event)"
             $PYTHON "$THUMB_SCRIPT" --force "$folder" &

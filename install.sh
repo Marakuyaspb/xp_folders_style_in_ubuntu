@@ -8,7 +8,7 @@ echo "=== XP Folder Icons — Ubuntu 24 Setup ==="
 
 echo "[1/5] Installing packages…"
 sudo apt-get update -q
-sudo apt-get install -y python3-pil gir1.2-nautilus-4.0 gvfs-bin inotify-tools ffmpeg
+sudo apt-get install -y python3-pil python3-cairosvg gir1.2-nautilus-4.0 gvfs-bin inotify-tools ffmpeg
 
 echo "[2/5] Making executable…"
 chmod +x "$SCRIPT_DIR/folder_thumb.py"

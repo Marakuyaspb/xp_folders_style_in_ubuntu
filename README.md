@@ -1,19 +1,22 @@
 # XP-Style Folder Thumbnails for Ubuntu 24
 
-This project gives your folders yellow square icons with 4 image previews,
-like Windows XP, when the folder contains pictures.
+This project gives your folders yellow folder icons, like Windows XP. Folders
+that contain pictures show a 2x2 grid of the newest image previews; folders
+without pictures get a plain folder icon.
 
 ## Features
 
-- Yellow square folder icon for ALL directories
-- 4 thumbnail previews inside folders with images
+- Yellow folder icon for ALL directories
+- Up to 4 previews (newest images first) in a 2x2 grid
+- 1, 2 or 3 images fill the grid top-left first
+- Supports png, jpg, jpeg, gif, svg and webp thumbnails
 - Auto-runs on Ubuntu startup
 - Watches for changes and updates icons automatically
 
 ## Prerequisites
 
 ```bash
-sudo apt install python3-pil gir1.2-nautilus-4.0 gvfs-bin inotify-tools ffmpeg
+sudo apt install python3-pil python3-cairosvg gir1.2-nautilus-4.0 gvfs-bin inotify-tools ffmpeg
 ```
 
 ## Quick Start
@@ -33,7 +36,7 @@ sudo apt install python3-pil gir1.2-nautilus-4.0 gvfs-bin inotify-tools ffmpeg
 ## Commands
 
 ```bash
-# Apply to all folders (yellow icons with 4 previews)
+# Apply to all folders (yellow icons with image previews)
 python3 folder_thumb.py --all-folders --recursive ~
 
 # Rebuild all icons (clear cache first)

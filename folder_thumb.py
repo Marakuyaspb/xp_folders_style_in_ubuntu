@@ -1,169 +1,349 @@
 #!/usr/bin/env python3
 """
-folder_thumb.py — Generate Windows-XP-style folder icons with 4 image previews.
-Yellow square folders for all directories, 4-thumbnails for folders with images.
+folder_thumb.py — Generate Windows-XP-style folder icons with image previews.
+
+Every folder gets a yellow folder icon. Folders that contain pictures get a
+2x2 grid of the newest thumbnails (1, 2, 3 or 4 images), folders without
+pictures get a plain folder icon.
+
+Supported thumbnail formats: png, jpg, jpeg, gif, svg, webp.
 
 Dependencies:
-    sudo apt install python3-pil gir1.2-nautilus-4.0 gvfs-bin
+    sudo apt install python3-pil python3-cairosvg gvfs-bin
 
 Usage:
     python3 folder_thumb.py ~/Pictures                      # one folder
     python3 folder_thumb.py ~/Pictures --recursive         # recursive
-    python3 folder_thumb.py --all-folders ~               # ALL folders yellow
-    python3 folder_thumb.py --all-folders --force ~       # rebuild all
+    python3 folder_thumb.py --all-folders ~                 # all folders
+    python3 folder_thumb.py --all-folders --force ~        # rebuild all
 """
 
-import sys, os, hashlib, subprocess, argparse
+import os, io, hashlib, subprocess, argparse, tempfile
 from pathlib import Path
-from PIL import Image, ImageDraw
+from PIL import Image, ImageDraw, ImageFilter, ImageOps
 
-ICON_SIZE   = 256
-THUMB_SIZE  = 80
-GRID_OFFSET = (46, 52)
-GRID_GAP    = 6
-CACHE_DIR   = Path.home() / ".cache" / "folder-thumbs"
+ICON_SIZE = 256
 
-IMAGE_EXTS  = {".jpg", ".jpeg", ".png", ".gif", ".bmp", ".webp", ".tiff", ".tif"}
-VIDEO_EXTS  = {".mp4", ".mkv", ".avi", ".mov", ".webm", ".flv"}
+# --- Folder geometry (256px canvas) ----------------------------------------
+BODY = (18, 32, 238, 232)      # left, top, right, bottom of the front panel
+BODY_RADIUS = 18
+TAB = (18, 12, 116, 60)        # folder tab bump (top-left)
+TAB_RADIUS = 16
+BORDER_W = 3
 
-FOLDER_COLOR     = (255, 199, 92)
-FOLDER_TAB_COLOR = (255, 220, 130)
-FOLDER_BORDER    = (180, 130, 30)
-FOLDER_SHADOW    = (160, 110, 20, 60)
+# --- Fixed 2x2 thumbnail grid ----------------------------------------------
+CELL_W = 96
+CELL_H = 60
+GAP_X = 10
+GAP_Y = 32
+GRID_X = 27
+GRID_Y = 56
+FRAME_PAD = 2                  # light border around every thumbnail
+
+CACHE_DIR = Path.home() / ".cache" / "folder-thumbs"
+CACHE_VERSION = "v2"
+
+IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".gif", ".svg", ".webp"}
+VIDEO_EXTS = {".mp4", ".mkv", ".avi", ".mov", ".webm", ".flv"}
+
+# --- Folder colors ----------------------------------------------------------
+FOLDER_TOP = (255, 254, 176)
+FOLDER_MID = (255, 250, 150)
+FOLDER_BOTTOM = (255, 205, 85)
+FOLDER_BORDER = (197, 160, 52)
+SHADOW_COLOR = (50, 35, 0)
+FRAME_COLOR = (255, 255, 255, 220)
 
 
+# ---------------------------------------------------------------------------
+# File discovery
+# ---------------------------------------------------------------------------
 def get_images_in_folder(folder: Path) -> list[Path]:
+    """Return image files in *folder*, newest first (all of them)."""
     images = []
     try:
         for f in folder.iterdir():
             if f.is_file() and f.suffix.lower() in IMAGE_EXTS:
                 images.append(f)
-    except PermissionError:
+    except (PermissionError, OSError):
         return []
-    images.sort(key=lambda p: p.stat().st_mtime, reverse=True)
-    return images[:4]
-
-
-def get_video_thumb(video_path: Path, size: int) -> Image.Image | None:
     try:
-        import tempfile
-        with tempfile.NamedTemporaryFile(suffix=".jpg", delete=False) as tmp:
-            tmp_path = tmp.name
-        result = subprocess.run(
-            ["ffmpeg", "-y", "-ss", "00:00:02", "-i", str(video_path),
-             "-vframes", "1", "-q:v", "2", tmp_path],
-            capture_output=True, timeout=10
-        )
-        if result.returncode == 0:
-            img = Image.open(tmp_path).convert("RGBA")
-            img.thumbnail((size, size), Image.LANCZOS)
-            os.unlink(tmp_path)
-            return img
+        images.sort(key=lambda p: p.stat().st_mtime, reverse=True)
+    except OSError:
+        pass
+    return images
+
+
+def get_videos_in_folder(folder: Path) -> list[Path]:
+    videos = []
+    try:
+        for f in folder.iterdir():
+            if f.is_file() and f.suffix.lower() in VIDEO_EXTS:
+                videos.append(f)
+    except (PermissionError, OSError):
+        return []
+    try:
+        videos.sort(key=lambda p: p.stat().st_mtime, reverse=True)
+    except OSError:
+        pass
+    return videos
+
+
+# ---------------------------------------------------------------------------
+# Image loading (raster + SVG)
+# ---------------------------------------------------------------------------
+def _load_svg(path: Path) -> Image.Image | None:
+    # 1) cairosvg (best quality)
+    try:
+        import cairosvg
+        png = cairosvg.svg2png(url=str(path), output_width=512)
+        if png:
+            return Image.open(io.BytesIO(png)).convert("RGBA")
     except Exception:
         pass
+
+    # 2) rsvg-convert
+    try:
+        r = subprocess.run(["rsvg-convert", "-w", "512", str(path)],
+                           capture_output=True, timeout=20)
+        if r.returncode == 0 and r.stdout:
+            return Image.open(io.BytesIO(r.stdout)).convert("RGBA")
+    except Exception:
+        pass
+
+    # 3) ImageMagick
+    tmp = None
+    try:
+        with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as tf:
+            tmp = tf.name
+        r = subprocess.run(
+            ["convert", "-background", "none", "-density", "300",
+             str(path), "-resize", "512x512", tmp],
+            capture_output=True, timeout=20)
+        if r.returncode == 0:
+            return Image.open(tmp).convert("RGBA")
+    except Exception:
+        pass
+    finally:
+        if tmp:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+
+    # 4) Inkscape
+    tmp = None
+    try:
+        with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as tf:
+            tmp = tf.name
+        r = subprocess.run(
+            ["inkscape", str(path), "--export-type=png",
+             f"--export-filename={tmp}", "-w", "512"],
+            capture_output=True, timeout=30)
+        if r.returncode == 0:
+            return Image.open(tmp).convert("RGBA")
+    except Exception:
+        pass
+    finally:
+        if tmp:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+
     return None
 
 
-def draw_yellow_square_folder() -> Image.Image:
-    """Draw a yellow square folder icon with rounded corners (Ubuntu style)."""
-    img = Image.new("RGBA", (ICON_SIZE, ICON_SIZE), (0, 0, 0, 0))
-    draw = ImageDraw.Draw(img)
-
-    r = 64
-
-    draw.rounded_rectangle((26, 32, 230, 236), radius=r, fill=FOLDER_COLOR, outline=FOLDER_BORDER)
-
-    tab_pts = [
-        (26, 32), (26, 12), (90, 12), (116, 32),
-        (230, 32), (230, 236), (26, 236)
-    ]
-    draw.polygon(tab_pts, fill=FOLDER_TAB_COLOR, outline=FOLDER_BORDER)
-
-    for i in range(5):
-        alpha = 40 - i * 7
-        draw.line([(27, 33 + i), (229, 33 + i)], fill=(0, 0, 0, max(0, alpha)), width=1)
-
-    mask = Image.new("L", (ICON_SIZE, ICON_SIZE), 0)
-    mask_draw = ImageDraw.Draw(mask)
-    mask_draw.polygon(tab_pts, fill=255)
-    mask_draw.rounded_rectangle((26, 32, 230, 236), radius=r, fill=255)
-    img.putalpha(mask)
-
-    return img
-
-
-def make_rounded_thumb(img_path: Path, size: int, radius: int = 6) -> Image.Image | None:
+def _load_image(path: Path) -> Image.Image | None:
     try:
-        img = Image.open(img_path).convert("RGBA")
+        if path.suffix.lower() == ".svg":
+            return _load_svg(path)
+        img = Image.open(path)
+        img.load()
+        img = ImageOps.exif_transpose(img)
+        return img.convert("RGBA")
     except Exception:
         return None
-    w, h = img.size
-    min_dim = min(w, h)
-    left = (w - min_dim) // 2
-    top = (h - min_dim) // 2
-    img = img.crop((left, top, left + min_dim, top + min_dim))
-    img = img.resize((size, size), Image.LANCZOS)
-
-    mask = Image.new("L", (size, size), 0)
-    mask_draw = ImageDraw.Draw(mask)
-    mask_draw.rounded_rectangle([0, 0, size - 1, size - 1], radius=radius, fill=255)
-    img.putalpha(mask)
-    return img
 
 
-def build_composite(folder: Path) -> Image.Image | None:
-    """Assemble 256x256 folder icon with up to 4 image previews."""
-    images = get_images_in_folder(folder)
+# ---------------------------------------------------------------------------
+# Thumbnail helpers
+# ---------------------------------------------------------------------------
+def _cover(img: Image.Image, w: int, h: int) -> Image.Image:
+    """Scale + center-crop *img* so it fills exactly w x h (keeps aspect)."""
+    iw, ih = img.size
+    if iw <= 0 or ih <= 0:
+        return None
+    scale = max(w / iw, h / ih)
+    nw = max(1, round(iw * scale))
+    nh = max(1, round(ih * scale))
+    img = img.resize((nw, nh), Image.LANCZOS)
+    left = (nw - w) // 2
+    top = (nh - h) // 2
+    return img.crop((left, top, left + w, top + h))
 
-    if len(images) < 4:
-        try:
-            videos = [f for f in folder.iterdir()
-                      if f.is_file() and f.suffix.lower() in VIDEO_EXTS]
-        except PermissionError:
-            videos = []
-        videos.sort(key=lambda p: p.stat().st_mtime, reverse=True)
-    else:
-        videos = []
 
-    if not images and not videos:
+def make_thumb(path: Path) -> Image.Image | None:
+    """Load *path* and produce a CELL_W x CELL_H thumbnail (cover-cropped)."""
+    img = _load_image(path)
+    if img is None:
         return None
 
-    base = draw_yellow_square_folder()
+    # Flatten transparency onto white so transparent art looks clean on yellow.
+    if img.mode in ("RGBA", "LA") or "transparency" in img.info:
+        flat = Image.new("RGBA", img.size, (255, 255, 255, 255))
+        flat.alpha_composite(img.convert("RGBA"))
+        img = flat
+    else:
+        img = img.convert("RGBA")
 
+    return _cover(img, CELL_W, CELL_H)
+
+
+def _framed(img: Image.Image) -> Image.Image:
+    """Add a light photo-frame border around a thumbnail."""
+    w, h = img.size
+    out = Image.new("RGBA", (w + 2 * FRAME_PAD, h + 2 * FRAME_PAD), (0, 0, 0, 0))
+    d = ImageDraw.Draw(out)
+    d.rectangle((0, 0, out.width - 1, out.height - 1), fill=FRAME_COLOR)
+    out.alpha_composite(img, (FRAME_PAD, FRAME_PAD))
+    return out
+
+
+def get_video_thumb(video_path: Path) -> Image.Image | None:
+    tmp = None
+    try:
+        with tempfile.NamedTemporaryFile(suffix=".jpg", delete=False) as tf:
+            tmp = tf.name
+        result = subprocess.run(
+            ["ffmpeg", "-y", "-ss", "00:00:02", "-i", str(video_path),
+             "-vframes", "1", "-q:v", "2", tmp],
+            capture_output=True, timeout=10)
+        if result.returncode == 0:
+            img = Image.open(tmp).convert("RGBA")
+            return _cover(img, CELL_W, CELL_H)
+    except Exception:
+        pass
+    finally:
+        if tmp:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+    return None
+
+
+# ---------------------------------------------------------------------------
+# Folder drawing
+# ---------------------------------------------------------------------------
+def _lerp(a, b, t):
+    return tuple(round(a[i] + (b[i] - a[i]) * t) for i in range(3))
+
+
+def _make_gradient(w: int, h: int, y_top: int, y_bot: int) -> Image.Image:
+    """Vertical folder gradient: light top, saturated bottom."""
+    col = Image.new("RGB", (1, h))
+    px = col.load()
+    span = max(1, y_bot - y_top)
+    for y in range(h):
+        t = (y - y_top) / span
+        t = min(1.0, max(0.0, t))
+        if t < 0.22:
+            c = _lerp(FOLDER_TOP, FOLDER_MID, t / 0.22)
+        else:
+            c = _lerp(FOLDER_MID, FOLDER_BOTTOM, (t - 0.22) / 0.78)
+        px[0, y] = c
+    return col.resize((w, h), Image.NEAREST)
+
+
+def draw_folder_base() -> Image.Image:
+    """Draw the glossy yellow folder (no thumbnails) at ICON_SIZE."""
+    S = 4                              # supersampling factor for smooth edges
+    W = ICON_SIZE * S
+    bw = BORDER_W * S
+
+    # Border silhouette (filled with border color).
+    outer = Image.new("RGBA", (W, W), (0, 0, 0, 0))
+    d = ImageDraw.Draw(outer)
+    d.rounded_rectangle(tuple(v * S for v in BODY),
+                        radius=BODY_RADIUS * S, fill=FOLDER_BORDER)
+    d.rounded_rectangle(tuple(v * S for v in TAB),
+                        radius=TAB_RADIUS * S, fill=FOLDER_BORDER)
+
+    # Gradient fill for the inset area (leaves a border ring visible).
+    grad = _make_gradient(W, W, BODY[1] * S, BODY[3] * S).convert("RGBA")
+    inner_mask = Image.new("L", (W, W), 0)
+    dm = ImageDraw.Draw(inner_mask)
+    for rect, radius in ((BODY, BODY_RADIUS), (TAB, TAB_RADIUS)):
+        l, t, r, b = (v * S for v in rect)
+        dm.rounded_rectangle(
+            (l + bw, t + bw, r - bw, b - bw),
+            radius=max(1, radius * S - bw), fill=255)
+
+    inner = Image.new("RGBA", (W, W), (0, 0, 0, 0))
+    inner.paste(grad, (0, 0), inner_mask)
+
+    base = Image.alpha_composite(outer, inner)
+    return base.resize((ICON_SIZE, ICON_SIZE), Image.LANCZOS)
+
+
+def _add_shadow(base: Image.Image) -> Image.Image:
+    alpha = base.getchannel("A")
+    shadow = Image.new("RGBA", base.size, SHADOW_COLOR + (0,))
+    shadow.putalpha(alpha.point(lambda a: int(a * 0.38)))
+    shadow = shadow.filter(ImageFilter.GaussianBlur(4))
+
+    out = Image.new("RGBA", base.size, (0, 0, 0, 0))
+    out.alpha_composite(shadow, (3, 5))
+    out.alpha_composite(base)
+    return out
+
+
+# ---------------------------------------------------------------------------
+# Composite
+# ---------------------------------------------------------------------------
+GRID_POSITIONS = [
+    (GRID_X, GRID_Y),
+    (GRID_X + CELL_W + GAP_X, GRID_Y),
+    (GRID_X, GRID_Y + CELL_H + GAP_Y),
+    (GRID_X + CELL_W + GAP_X, GRID_Y + CELL_H + GAP_Y),
+]
+
+
+def build_composite(folder: Path) -> Image.Image:
+    """Assemble a folder icon with up to 4 newest image previews."""
     thumbs: list[Image.Image] = []
-    for img_path in images[:4]:
-        t = make_rounded_thumb(img_path, THUMB_SIZE)
-        if t:
-            thumbs.append(t)
 
-    for vid_path in videos:
+    # Newest images first; skip files that fail to load, keep going.
+    for path in get_images_in_folder(folder)[:16]:
         if len(thumbs) >= 4:
             break
-        t = get_video_thumb(vid_path, THUMB_SIZE)
-        if t:
-            t = t.resize((THUMB_SIZE, THUMB_SIZE), Image.LANCZOS)
-            thumbs.append(t)
+        thumb = make_thumb(path)
+        if thumb is not None:
+            thumbs.append(_framed(thumb))
 
-    if not thumbs:
-        return None
+    # Fill remaining cells with video frames, if any.
+    if len(thumbs) < 4:
+        for path in get_videos_in_folder(folder)[:8]:
+            if len(thumbs) >= 4:
+                break
+            thumb = get_video_thumb(path)
+            if thumb is not None:
+                thumbs.append(_framed(thumb))
 
-    ox, oy = GRID_OFFSET
-    positions = [
-        (ox,                      oy),
-        (ox + THUMB_SIZE + GRID_GAP, oy),
-        (ox,                      oy + THUMB_SIZE + GRID_GAP),
-        (ox + THUMB_SIZE + GRID_GAP, oy + THUMB_SIZE + GRID_GAP),
-    ]
+    base = draw_folder_base()
 
-    for i, thumb in enumerate(thumbs[:4]):
-        px, py = positions[i]
-        base.paste(thumb, (px, py), mask=thumb)
+    for thumb, (px, py) in zip(thumbs, GRID_POSITIONS):
+        base.alpha_composite(thumb, (px - FRAME_PAD, py - FRAME_PAD))
 
-    return base
+    return _add_shadow(base)
 
 
+# ---------------------------------------------------------------------------
+# Icon application
+# ---------------------------------------------------------------------------
 def cache_path_for(folder: Path) -> Path:
-    h = hashlib.md5(str(folder.resolve()).encode()).hexdigest()
+    h = hashlib.md5(f"{CACHE_VERSION}:{folder.resolve()}".encode()).hexdigest()
     return CACHE_DIR / f"{h}.png"
 
 
@@ -190,18 +370,12 @@ def process_folder(folder: Path, force: bool = False):
     CACHE_DIR.mkdir(parents=True, exist_ok=True)
     out = cache_path_for(folder)
 
-    images = get_images_in_folder(folder)
-
     if out.exists() and not force:
         apply_icon(folder, out)
         return
 
     print(f"  {folder.name} …")
     composite = build_composite(folder)
-
-    if composite is None:
-        composite = draw_yellow_square_folder()
-
     composite.save(out, "PNG")
     apply_icon(folder, out)
 
@@ -222,7 +396,7 @@ def main():
     parser.add_argument("--recursive", "-r", action="store_true", help="Recurse subfolders")
     parser.add_argument("--force", "-f", action="store_true", help="Rebuild icons")
     parser.add_argument("--all-folders", "-a", action="store_true",
-                        help="Apply yellow square icon to ALL folders")
+                        help="Apply yellow folder icon to ALL folders")
     args = parser.parse_args()
 
     folders = args.folders
